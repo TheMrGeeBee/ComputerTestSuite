@@ -89,6 +89,9 @@ class MemoryPattern(StressTest):
         if any(r.timed_out for r in outputs):
             result.metrics["note"] = "time limit reached before all loops completed (partial coverage)"
         result.metrics["loops_started"] = completed
+        if result.status == Status.FAIL:
+            result.metrics["next step"] = ("run memory-locate to find out whether a module or a slot is at fault "
+                                           "(Tests screen, or: cts run --only memory-locate)")
 
 
 class MemoryStress(StressTest):

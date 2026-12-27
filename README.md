@@ -23,6 +23,7 @@ while the test runs.
 | `cpu`            | cpu       | Every stress-ng CPU method on all threads, then matrix/FPU math, results verified |
 | `memory-pattern` | memory    | memtester bit-pattern tests over almost all free RAM                              |
 | `memory-stress`  | memory    | stress-ng VM stressors (all methods) with data verification                       |
+| `memory-locate`  | memory    | Opt-in: physical addresses of memory errors, compared across runs to tell a bad module from a bad slot (see below) |
 | `storage-read`   | storage   | **Read-only** sequential surface scan and random-read load on every disk          |
 | `storage-write`  | storage   | **DESTRUCTIVE** full-device write and verify. Opt-in only, see below              |
 | `gpu`            | gpu       | Continuous OpenGL ES (glmark2, KMS) and Vulkan (vkmark) rendering                 |
@@ -96,6 +97,31 @@ unplug the charger before starting: the test runs first, measures the power draw
 idle and then under full CPU load (up to 10 minutes), and estimates the runtime on a full charge
 for both. It stops early at 15% charge and needs at least 30% to start. A charge level that drops
 several percent within seconds is reported as a weak cell. Plug the charger back in afterwards.
+
+### Finding a bad memory module
+On ECC memory (servers, workstations) the memory controller says which module an error came from,
+and the report names the slot. The report header says whether ECC is active, and lists errors
+the controller counted since boot, before the run. ECC modules in a system where ECC is off are
+pointed out, since their errors then go unreported. Ordinary PCs and laptops can't: the controller spreads addresses
+over the modules in an undocumented way. `memory-locate` (opt-in: tick it on the Tests screen, or
+`cts run --only memory-locate`) works around that by comparing runs. It records the physical
+address of every bad word, and each run is compared with the previous one on the same machine:
+
+1. Run it with the modules as they are. The same addresses failing on every pass means bad cells;
+   errors that never repeat point to timing, voltage or heat (check XMP/EXPO in the BIOS).
+2. Swap the modules between their slots and run it again. If the errors moved, a module is
+   faulty; if they stayed, it is the slot or the board. Addresses are compared per 64-byte cache
+   line and need a clear majority; a mix of both is reported as unclear.
+3. To name the module, take one out and run it again: the report says which module it was, by
+   slot, size and part number.
+
+Each run tests whatever memory is free, so runs are compared only on the memory both of them
+tested. A run whose addresses can't be trusted (memory not locked, pages moved, no root) is never
+used for a comparison, and the report says why. Modules are told apart by a fingerprint of their
+serial number; the serial itself is not stored.
+Identical modules without serial numbers can't be followed, and the report says so. The report
+header lists the installed modules per slot. The Memtest86+ boot entry is an alternative for a
+first check.
 
 ### Wi-Fi
 The `wifi` test always checks that the adapter's driver and firmware loaded, that the radio is

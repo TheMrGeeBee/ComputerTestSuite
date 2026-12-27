@@ -181,8 +181,11 @@ class App:
         self.scr = stdscr
         self.screen = "tests"
         self.profile = profile
-        self.all_tests = [t for t in discover() if t.default]  # destructive test stays CLI-only
-        self.selected = {t.name for t in self.all_tests if not only or t.name in only or t.subsystem in only}
+        self.all_tests = [t for t in discover() if t.in_menu]  # the destructive test stays CLI-only
+        # Opt-in tests (memory-locate) are listed but not ticked unless asked for by name.
+        self.selected = {t.name for t in self.all_tests
+                         if (t.default and not only)
+                         or (only and (t.name in only or (t.default and t.subsystem in only)))}
         self.cursor = 0
         self.scroll = 0
         self.run: RunState | None = None
@@ -415,7 +418,7 @@ class App:
             t = self.all_tests[self.cursor]
             self.selected ^= {t.name}
         elif k in (ord("a"), ord("A")):
-            ready = {t.name for t in self.all_tests if self.availability(t)[0] is None}
+            ready = {t.name for t in self.all_tests if t.default and self.availability(t)[0] is None}
             self.selected = set() if self.selected >= ready else ready
         elif k in (curses.KEY_LEFT, curses.KEY_RIGHT, ord("p"), ord("P")):
             i = PROFILE_ORDER.index(self.profile)

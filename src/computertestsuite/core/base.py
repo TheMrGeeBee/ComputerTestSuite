@@ -26,6 +26,8 @@ class StressTest(ABC):
     order: ClassVar[int] = 100
     #: Included in the default selection (False for opt-in tests).
     default: ClassVar[bool] = True
+    #: Listed on the menu's Tests screen (False keeps a test CLI-only, e.g. the destructive one).
+    in_menu: ClassVar[bool] = True
 
     def available(self, ctx: RunContext) -> str | None:
         """Return None if the test can run, otherwise a human-readable skip reason."""

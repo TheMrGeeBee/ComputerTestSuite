@@ -571,6 +571,7 @@ class StorageWrite(StressTest):
     needs_root = True
     order = 41
     default = False  # opt-in only
+    in_menu = False  # needs --destructive --device on the command line
 
     def hardware_available(self, ctx: RunContext) -> str | None:
         if not ctx.destructive:

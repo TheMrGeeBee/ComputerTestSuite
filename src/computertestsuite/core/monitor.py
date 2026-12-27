@@ -153,9 +153,20 @@ def read_counters(root: Path = SYS) -> dict[str, int]:
     for mc in (root / "devices" / "system" / "edac" / "mc").glob("mc[0-9]*"):
         ce += int(_read_num(mc / "ce_count") or 0)
         ue += int(_read_num(mc / "ue_count") or 0)
+        # Per module (ECC memory): the slot name the board gives it, e.g. "CPU_SrcID#0_Ha#0_Chan#1_DIMM#0".
+        for dimm in sorted(mc.glob("dimm[0-9]*")):
+            label = (_read(dimm / "dimm_label") or "").strip() or f"{mc.name}/{dimm.name}"
+            out[f"edac_ce@{label}"] = int(_read_num(dimm / "dimm_ce_count") or 0)
+            out[f"edac_ue@{label}"] = int(_read_num(dimm / "dimm_ue_count") or 0)
     out["edac_ce"] = ce
     out["edac_ue"] = ue
     return out
+
+
+def edac_where(counters: dict[str, int], kind: str) -> str:
+    """' on <slot> (n), <slot> (m)' for the modules whose EDAC counter rose, or ''."""
+    hits = [(k.split("@", 1)[1], v) for k, v in counters.items() if k.startswith(f"edac_{kind}@") and v > 0]
+    return (" on " + ", ".join(f"{label} ({n})" for label, n in hits)) if hits else ""
 
 
 def read_cpu_freqs_mhz(root: Path = SYS) -> list[float]:
@@ -324,9 +335,11 @@ class Monitor:
             else:
                 ws.info["thermal_throttling"] = f"{thr} events (CPU stayed clear of its critical temperature)"
         if ws.counters.get("edac_ue", 0) > 0:
-            ws.findings.append(Finding(Status.FAIL, f"{ws.counters['edac_ue']} uncorrectable memory errors (EDAC)", "memory"))
+            ws.findings.append(Finding(Status.FAIL, f"{ws.counters['edac_ue']} uncorrectable memory errors (EDAC)"
+                                       f"{edac_where(ws.counters, 'ue')}", "memory"))
         if ws.counters.get("edac_ce", 0) > 0:
-            ws.findings.append(Finding(Status.WARN, f"{ws.counters['edac_ce']} corrected memory errors (EDAC)", "memory"))
+            ws.findings.append(Finding(Status.WARN, f"{ws.counters['edac_ce']} corrected memory errors (EDAC)"
+                                       f"{edac_where(ws.counters, 'ce')}", "memory"))
 
         # Kernel log: report each distinct message once, cap the list.
         seen: set[str] = set()

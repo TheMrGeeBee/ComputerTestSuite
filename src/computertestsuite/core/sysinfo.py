@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import platform
@@ -82,9 +83,123 @@ def memory_modules() -> list[dict[str, str]]:
         size = fields.get("Size", "")
         if not size or "No Module" in size:
             continue
-        modules.append({k: fields.get(k, "") for k in
-                        ("Locator", "Size", "Type", "Speed", "Configured Memory Speed", "Manufacturer", "Part Number")})
+        mod = {k: fields.get(k, "") for k in
+               ("Locator", "Size", "Type", "Speed", "Configured Memory Speed", "Manufacturer", "Part Number")}
+        mod["id"] = module_id(fields)
+        mod["ecc"] = _ecc_widths(fields)
+        modules.append(mod)
     return modules
+
+
+def _ecc_widths(fields: dict[str, str]) -> bool:
+    """ECC modules carry extra check bits: total width 72 (or 80) bits for 64 data bits."""
+    def bits(key: str) -> int:
+        m = re.match(r"(\d+)", fields.get(key, ""))
+        return int(m.group(1)) if m else 0
+    return bits("Total Width") > bits("Data Width") > 0
+
+
+# EDAC modes as sysfs writes them (drivers/edac/edac_mc_sysfs.c, edac_caps[]); compared without
+# regard to case. Only these correct errors; PARITY and EC only detect them (include/linux/edac.h),
+# None/Unknown/Reserved say nothing.
+CORRECTING_MODES = {"SECDED", "S2ECD2ED", "S4ECD4ED", "S8ECD8ED", "S16ECD16ED"}
+DETECTING_MODES = {"PARITY", "EC"}
+
+
+def ecc_status(modules: list[dict[str, Any]], root: Path = Path("/sys")) -> dict[str, Any]:
+    """Whether ECC is active and the errors counted since boot, per module where reported.
+
+    A registered EDAC memory controller alone does not prove it: some drivers register with error
+    correction off. ECC counts as active only when the driver reports a correction mode (SECDED
+    or chipkill) for at least one module or chip-select row; PARITY and EC only detect errors."""
+    mcs = sorted((root / "devices" / "system" / "edac" / "mc").glob("mc[0-9]*"))
+    out: dict[str, Any] = {"ecc_modules": any(m.get("ecc") for m in modules), "modules_known": bool(modules),
+                           "controllers": [], "modes": [], "ce": 0, "ue": 0, "dimms": []}
+
+    def num(path: Path) -> int:
+        try:
+            return int(path.read_text().strip())
+        except (OSError, ValueError):
+            return 0
+
+    def text(path: Path) -> str:
+        try:
+            return path.read_text().strip()
+        except OSError:
+            return ""
+
+    reported: list[str] = []
+    for mc in mcs:
+        out["controllers"].append(text(mc / "mc_name") or mc.name)
+        out["ce"] += num(mc / "ce_count")
+        out["ue"] += num(mc / "ue_count")
+        for d in sorted(mc.glob("dimm[0-9]*")):
+            mode = text(d / "dimm_edac_mode")
+            reported.append(mode)
+            out["dimms"].append({"label": text(d / "dimm_label") or f"{mc.name}/{d.name}", "mode": mode,
+                                 "ce": num(d / "dimm_ce_count"), "ue": num(d / "dimm_ue_count")})
+        reported += [text(r / "edac_mode") for r in sorted(mc.glob("csrow[0-9]*"))]  # older drivers
+    out["modes"] = sorted({m for m in reported if m.upper() in CORRECTING_MODES})
+    detecting = sorted({m for m in reported if m.upper() in DETECTING_MODES})
+    out["detect_modes"] = detecting
+    if out["modes"]:
+        out["state"] = "active"
+    elif detecting:
+        out["state"] = "detect"     # errors are noticed but not corrected
+    elif any(m.lower() == "none" for m in reported):
+        out["state"] = "off"        # the controller says: no error correction
+    elif mcs:
+        out["state"] = "unknown"    # a driver is loaded but does not say
+    else:
+        out["state"] = "none"       # no EDAC driver
+    out["active"] = out["state"] == "active"
+    return out
+
+
+def format_ecc(e: dict[str, Any]) -> list[str]:
+    """Report lines: whether ECC is on, and errors counted before this run (information)."""
+    if not e:
+        return []
+    ctrl = ", ".join(dict.fromkeys(e.get("controllers", [])))
+    state = e.get("state", "active" if e.get("active") else "none")
+    if state == "off":
+        return [f"not active: the memory controller ({ctrl}) reports no error correction"
+                + (" although ECC modules are installed (check the BIOS)" if e.get("ecc_modules") else "")]
+    if state == "detect":
+        return [f"not active: the memory controller ({ctrl}) only detects errors "
+                f"({'/'.join(e.get('detect_modes', []))}), it does not correct them"]
+    if state == "unknown":
+        return [f"unknown: an EDAC driver is loaded ({ctrl}) but does not say whether error correction is on"]
+    if state == "none":
+        if e.get("ecc_modules"):
+            return ["ECC modules installed, but ECC is not active (off in the BIOS, not supported by the "
+                    "CPU/board, or no EDAC driver for this platform): memory errors are not reported"]
+        if not e.get("modules_known", True):
+            return ["not active (the modules could not be read, run as root to see whether they are ECC)"]
+        return ["no (ordinary memory without error correction)"]
+    lines = [f"active ({ctrl}, {'/'.join(e.get('modes', []))})"]
+    for kind, word in (("ue", "uncorrectable"), ("ce", "corrected")):
+        n = e.get(kind, 0)
+        if n:
+            where = [f"{d['label']} ({d[kind]})" for d in e.get("dimms", []) if d.get(kind)]
+            lines.append(f"{n} {word} error(s) logged since boot, before this run"
+                         + (f", on {', '.join(where)}" if where else "")
+                         + (": data was lost at some point; the module(s) named should be replaced"
+                            if kind == "ue" else ""))
+    return lines
+
+
+_NO_SERIAL = {"", "unknown", "not specified", "none", "00000000", "0000000000000000", "ffffffff"}
+
+
+def module_id(fields: dict[str, str]) -> str:
+    """A short fingerprint that tells modules apart (to notice when they change slots) without
+    putting the serial number itself in the report. Empty when the module reports no serial."""
+    serial = fields.get("Serial Number", "").strip()
+    if serial.lower() in _NO_SERIAL:
+        return ""
+    text = "|".join([fields.get("Manufacturer", ""), fields.get("Part Number", ""), fields.get("Size", ""), serial])
+    return hashlib.sha256(text.encode()).hexdigest()[:10]
 
 
 def gpus() -> list[str]:
@@ -149,7 +264,8 @@ def collect() -> dict[str, Any]:
         "kernel": platform.release(),
         "dmi": dmi(),
         "cpu": cpu_info(),
-        "memory": {"total_bytes": mi.get("MemTotal", 0), "modules": memory_modules()},
+        "memory": {"total_bytes": mi.get("MemTotal", 0), "modules": (mods := memory_modules())},
+        "ecc": ecc_status(mods),
         "disks": [d.describe() for d in list_disks()],
         "gpus": gpus(),
         "drm": drm_cards(),
@@ -170,6 +286,8 @@ def format_info(info: dict[str, Any]) -> str:
     for mod in m["modules"]:
         lines.append(f"         {mod['Locator']}: {mod['Size']} {mod['Type']} "
                      f"{mod['Configured Memory Speed'] or mod['Speed']} {mod['Manufacturer']} {mod['Part Number']}")
+    for i, ln in enumerate(format_ecc(info.get("ecc", {}))):
+        lines.append(("ECC    : " if i == 0 else "         ") + ln)
     lines.append("Disks  :" + ("" if info["disks"] else " none"))
     lines += [f"         {x}" for x in info["disks"]]
     lines.append("GPUs   :" + ("" if info["gpus"] else " none"))

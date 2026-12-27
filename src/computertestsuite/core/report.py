@@ -13,6 +13,7 @@ from typing import Any
 
 from .model import Status, TestResult, overall
 from .profiles import fmt_duration
+from .sysinfo import format_ecc
 
 MARK = {"PASS": "PASS ", "WARN": "WARN ", "FAIL": "FAIL!", "SKIP": "skip ", "ERROR": "ERROR"}
 
@@ -45,6 +46,16 @@ def format_text(report: dict[str, Any]) -> str:
     cpu = sysd.get("cpu", {})
     lines.append(f" System  : {sysd.get('dmi', {}).get('sys_vendor', '')} {sysd.get('dmi', {}).get('product_name', '')}")
     lines.append(f" CPU     : {cpu.get('Model name', '?')}")
+    mem = sysd.get("memory", {})
+    if mem.get("total_bytes"):
+        lines.append(f" Memory  : {mem['total_bytes'] / 2**30:.1f} GiB")
+    for mod in mem.get("modules", []):
+        speed = mod.get("Configured Memory Speed") or mod.get("Speed", "")
+        desc = " ".join(x for x in (mod.get("Size"), mod.get("Type"), speed, mod.get("Manufacturer"),
+                                    mod.get("Part Number")) if x)
+        lines.append(f"           {mod.get('Locator', '?')}: {desc}")
+    for i, ln in enumerate(format_ecc(sysd.get("ecc", {}))):
+        lines.append((" ECC     : " if i == 0 else "           ") + ln)
     lines.append("")
     lines.append(f" {'Result':6} {'Test':22} {'Subsystem':10} {'Time':>9}")
     lines.append(" " + "-" * 50)
